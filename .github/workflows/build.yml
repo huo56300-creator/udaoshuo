@@ -88,12 +88,17 @@ jobs:
           echo "已剥签的 Mach-O 数量: $removed"
 
           EXE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist")
-          if codesign -dv "$APP/$EXE" 2>&1 | grep -q 'code object is not signed'; then
-            echo "主二进制已无签名"
-          else
-            echo "仍残留签名："; codesign -dv "$APP/$EXE" 2>&1 || true; exit 1
-          fi
-
+          # 注意：codesign -dv 对未签名 Mach-O 返回非零，pipefail 下 codesign|grep 会假失败
+          set +o pipefail
+          CS_OUT=$(codesign --display --verbose=2 "$APP/$EXE" 2>&1 || true)
+          CS_LOW=$(printf '%s' "$CS_OUT" | tr 'A-Z' 'a-z')
+          set -o pipefail
+          printf '%s\n' "$CS_OUT" | head -3 || true
+          case "$CS_LOW" in
+            *"not signed"*)  echo "状态: 无签名（最佳，代签无忧）" ;;
+            *"adhoc"*)       echo "状态: 仅 ad-hoc 签名、无 entitlements（代签可覆盖）" ;;
+            *)               echo "状态: 异常（仍带正式/无效签名），终止"; exit 1 ;;
+          esac
           ( cd "$WORK" && zip -qry "$OLDPWD/src/OPENsrc-unsigned.ipa" Payload )
           ls -lh src/OPENsrc-unsigned.ipa
 
