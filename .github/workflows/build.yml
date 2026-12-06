@@ -62,9 +62,53 @@ jobs:
           make -C src ipa
           ls -lh src/OPENsrc.ipa
 
-      - name: 上传产物
+      # ============================================================
+      # 关键：Theos 用 ldid 预签了一个 entitlements 仍是占位符的签名
+      #   （application-identifier = $(AppIdentifierPrefix)com.cd-rail.zhct）
+      #   代签平台 codesign --force 会因"已存在无效签名/占位符 entitlements"失败，
+      #   所以这里统一剥签，产出可直接代签的无签名包。
+      # ============================================================
+      - name: 剥离签名（产出无签名 IPA，供代签）
+        run: |
+          set -euo pipefail
+          WORK=$(mktemp -d)
+          unzip -q src/OPENsrc.ipa -d "$WORK"
+          APP=$(ls -d "$WORK"/Payload/*.app | head -1)
+          echo "APP=$APP"
+
+          find "$APP" -name '_CodeSignature' -type d -prune -exec rm -rf {} + || true
+          rm -f "$APP/embedded.mobileprovision" 2>/dev/null || true
+
+          removed=0
+          while IFS= read -r -d '' f; do
+            if file "$f" | grep -q 'Mach-O'; then
+              if codesign --remove-signature "$f" 2>/dev/null; then removed=$((removed+1)); fi
+            fi
+          done < <(find "$APP" -type f -print0)
+          echo "已剥签的 Mach-O 数量: $removed"
+
+          EXE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist")
+          if codesign -dv "$APP/$EXE" 2>&1 | grep -q 'code object is not signed'; then
+            echo "主二进制已无签名"
+          else
+            echo "仍残留签名："; codesign -dv "$APP/$EXE" 2>&1 || true; exit 1
+          fi
+
+          ( cd "$WORK" && zip -qry "$OLDPWD/src/OPENsrc-unsigned.ipa" Payload )
+          ls -lh src/OPENsrc-unsigned.ipa
+
+          lipo -info "$APP/$EXE" || true
+          lipo -thin arm64 "$APP/$EXE" -output "$WORK/exe-arm64" 2>/dev/null && {
+            mv "$WORK/exe-arm64" "$APP/$EXE"; chmod +x "$APP/$EXE"
+            ( cd "$WORK" && zip -qry "$OLDPWD/src/OPENsrc-arm64-unsigned.ipa" Payload )
+            echo "已生成 arm64 瘦身无签名版"
+          } || echo "（无 arm64 切片，跳过瘦身版）"
+
+      - name: 上传产物（无签名版 + arm64 版）
         uses: actions/upload-artifact@v4
         with:
-          name: OPENsrc-ipa
-          path: src/OPENsrc.ipa
-          if-no-files-found: error
+          name: OPENsrc-ipa-unsigned
+          path: |
+            src/OPENsrc-unsigned.ipa
+            src/OPENsrc-arm64-unsigned.ipa
+          if-no-files-found: warn
