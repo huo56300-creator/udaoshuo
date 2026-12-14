@@ -60,7 +60,15 @@ jobs:
             CAND=$(ls "$THEOS/bin"/ldid_macosx_* 2>/dev/null | sed -n '1p')
             if [ -n "$CAND" ]; then chmod +x "$CAND"; ln -sfn "$(basename "$CAND")" "$THEOS/bin/ldid"; fi
           fi
-          "$THEOS/bin/ldid" 2>&1 | sed -n '1,3p' || echo "  (ldid 自检无输出，继续)"
+          "$THEOS/bin/ldid" 2>&1 | sed -n '1,3p' || echo "  (ldid 缺失，改用 Xcode codesign；本流程反正要剥签)"
+
+          # make package（deb 格式）硬依赖 dm.pl：仓库里 bin/dm.pl 只是软链，直接落真实文件更稳
+          rm -f "$THEOS/bin/dm.pl"
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+            -o "$THEOS/bin/dm.pl" https://raw.githubusercontent.com/theos/theos/master/vendor/dm.pl
+          chmod +x "$THEOS/bin/dm.pl" "$THEOS"/bin/* 2>/dev/null || true
+          ls -l "$THEOS/bin/dm.pl"
+          "$THEOS/bin/dm.pl" --version 2>&1 | sed -n '1,2p' || echo "  (dm.pl 自检无输出，继续)"
 
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           VER=$(xcrun --sdk iphoneos --show-sdk-version)
@@ -83,6 +91,8 @@ jobs:
 
       - name: 编译
         run: |
+          export PATH="$THEOS/bin:$PATH"
+          command -v dm.pl >/dev/null && echo "dm.pl: $(command -v dm.pl)" || echo "warning: dm.pl 不在 PATH"
           make -C src clean || true
           make -C src -j"$(sysctl -n hw.ncpu)" package
 
