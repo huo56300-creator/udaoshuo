@@ -33,7 +33,7 @@ jobs:
 
       - name: 安装 Theos
         run: |
-          set -uo pipefail
+          set -u
           export THEOS=$HOME/theos
           rm -rf "$THEOS"
           ok=0
@@ -53,14 +53,14 @@ jobs:
             # tarball 不含 submodule，logos 单独补一次（失败不阻断，仅提示）
             git clone --depth 1 https://github.com/theos/logos "$THEOS/vendor/logos" || echo "  (logos 未取到)"
           fi
-          ls -1 "$THEOS" | head -12
+          ls -1 "$THEOS" | sed -n '1,12p'
 
           # Theos 自带预编译 ldid（ldid_macosx_x86_64 / arm64），接成 bin/ldid 即可，不用 brew
           if [ ! -x "$THEOS/bin/ldid" ]; then
-            CAND=$(ls "$THEOS/bin"/ldid_macosx_* 2>/dev/null | head -1)
+            CAND=$(ls "$THEOS/bin"/ldid_macosx_* 2>/dev/null | sed -n '1p')
             if [ -n "$CAND" ]; then chmod +x "$CAND"; ln -sfn "$(basename "$CAND")" "$THEOS/bin/ldid"; fi
           fi
-          "$THEOS/bin/ldid" 2>&1 | head -3 || echo "  (ldid 自检无输出，继续)"
+          "$THEOS/bin/ldid" 2>&1 | sed -n '1,3p' || echo "  (ldid 自检无输出，继续)"
 
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           VER=$(xcrun --sdk iphoneos --show-sdk-version)
@@ -106,7 +106,7 @@ jobs:
           set -euo pipefail
           WORK=$(mktemp -d)
           unzip -q src/OPENsrc.ipa -d "$WORK"
-          APP=$(ls -d "$WORK"/Payload/*.app | head -1)
+          APP=$(ls -d "$WORK"/Payload/*.app | sed -n '1p')
           echo "APP=$APP"
 
           find "$APP" -name '_CodeSignature' -type d -prune -exec rm -rf {} + || true
@@ -126,7 +126,7 @@ jobs:
           CS_OUT=$(codesign --display --verbose=2 "$APP/$EXE" 2>&1 || true)
           CS_LOW=$(printf '%s' "$CS_OUT" | tr 'A-Z' 'a-z')
           set -o pipefail
-          printf '%s\n' "$CS_OUT" | head -3 || true
+          printf '%s\n' "$CS_OUT" | sed -n '1,3p' || true
           case "$CS_LOW" in
             *"not signed"*)  echo "状态: 无签名（最佳，代签无忧）" ;;
             *"adhoc"*)       echo "状态: 仅 ad-hoc 签名、无 entitlements（代签可覆盖）" ;;
