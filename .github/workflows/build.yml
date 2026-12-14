@@ -36,39 +36,62 @@ jobs:
           set -u
           export THEOS=$HOME/theos
           rm -rf "$THEOS"
+          # 关键：theos 的 vendor/* 全是 submodule（dm.pl / include / lib / logos ...），
+          #       git clone 不带 --recursive 就是空目录 → make package 直接喊 "requires dm.pl"
           ok=0
           for i in 1 2 3 4; do
-            echo "== theos clone 第 $i 次 =="
-            if git clone --depth 1 https://github.com/theos/theos.git "$THEOS"; then ok=1; break; fi
-            echo "  失败，等待 $((i*10))s 重试"
+            echo "== theos clone 第 $i 次（含 submodule）=="
             rm -rf "$THEOS"
+            if git clone --depth 1 --recursive https://github.com/theos/theos.git "$THEOS"; then
+              if git -C "$THEOS" submodule update --init --recursive --depth 1; then ok=1; break; fi
+            fi
+            echo "  失败，等待 $((i*10))s 重试"
             sleep $((i*10))
           done
           if [ "$ok" != "1" ]; then
-            echo "== git clone 全失败，走 codeload tarball 兜底 =="
+            echo "== git clone 全失败，走 codeload tarball 兜底（submodule 单独补）=="
             rm -rf "$THEOS"; mkdir -p "$THEOS"
             curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors \
               -o /tmp/theos.tar.gz https://codeload.github.com/theos/theos/tar.gz/refs/heads/master
             tar -xzf /tmp/theos.tar.gz -C "$THEOS" --strip-components=1
-            # tarball 不含 submodule，logos 单独补一次（失败不阻断，仅提示）
-            git clone --depth 1 https://github.com/theos/logos "$THEOS/vendor/logos" || echo "  (logos 未取到)"
+            for p in dm.pl logos headers lib nic templates swift-support orion; do
+              case $p in
+                dm.pl) u=https://github.com/theos/dm.pl.git ;;
+                headers) u=https://github.com/theos/headers.git ;;
+                *) u="https://github.com/theos/$p.git" ;;
+              esac
+              d="$THEOS/vendor/$p"
+              if [ -d "$d" ] && [ -n "$(ls -A "$d" 2>/dev/null)" ]; then continue; fi
+              rm -rf "$d"
+              git clone --depth 1 "$u" "$d" || echo "  (submodule $p 未取到)"
+            done
           fi
+          echo "vendor 体检："
+          for p in dm.pl include lib logos; do printf '  %-10s %s\n' "$p" "$(ls -A "$THEOS/vendor/$p" 2>/dev/null | wc -l | tr -d ' ') 项"; done
           ls -1 "$THEOS" | sed -n '1,12p'
 
-          # Theos 自带预编译 ldid（ldid_macosx_x86_64 / arm64），接成 bin/ldid 即可，不用 brew
+          # ldid：theos master 已不带 ldid_macosx_* 预编译；本流程后面要剥签，缺了不影响出包
           if [ ! -x "$THEOS/bin/ldid" ]; then
             CAND=$(ls "$THEOS/bin"/ldid_macosx_* 2>/dev/null | sed -n '1p')
             if [ -n "$CAND" ]; then chmod +x "$CAND"; ln -sfn "$(basename "$CAND")" "$THEOS/bin/ldid"; fi
           fi
-          "$THEOS/bin/ldid" 2>&1 | sed -n '1,3p' || echo "  (ldid 缺失，改用 Xcode codesign；本流程反正要剥签)"
+          "$THEOS/bin/ldid" 2>&1 | sed -n '1,3p' || echo "  (无 ldid，跳过签名步；后面统一剥签)"
 
-          # make package（deb 格式）硬依赖 dm.pl：仓库里 bin/dm.pl 只是软链，直接落真实文件更稳
-          rm -f "$THEOS/bin/dm.pl"
-          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
-            -o "$THEOS/bin/dm.pl" https://raw.githubusercontent.com/theos/theos/master/vendor/dm.pl
+          # dm.pl：优先用 submodule 里的真实文件，缺了再从 theos/dm.pl 仓库补
+          if [ ! -s "$THEOS/vendor/dm.pl" ]; then
+            echo "  vendor/dm.pl 为空，从 theos/dm.pl 仓库补"
+            curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+              -o "$THEOS/bin/dm.pl" https://raw.githubusercontent.com/theos/dm.pl/master/dm.pl || true
+          else
+            rm -f "$THEOS/bin/dm.pl"
+            cp -f "$THEOS/vendor/dm.pl" "$THEOS/bin/dm.pl"
+          fi
           chmod +x "$THEOS/bin/dm.pl" "$THEOS"/bin/* 2>/dev/null || true
-          ls -l "$THEOS/bin/dm.pl"
-          "$THEOS/bin/dm.pl" --version 2>&1 | sed -n '1,2p' || echo "  (dm.pl 自检无输出，继续)"
+          if [ -x "$THEOS/bin/dm.pl" ]; then
+            echo "  dm.pl OK: $(wc -c < "$THEOS/bin/dm.pl" | tr -d ' ') 字节"
+          else
+            echo "  [warn] dm.pl 仍不可执行"
+          fi
 
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           VER=$(xcrun --sdk iphoneos --show-sdk-version)
