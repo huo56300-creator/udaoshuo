@@ -118,6 +118,24 @@ jobs:
         continue-on-error: true
         run: make -C src deps
 
+      - name: 准备 libarchive 头文件（替代 brew install libarchive）
+        run: |
+          set -u
+          # 工程 Makefile 里写死了 -I/usr/local/opt/libarchive/include（brew 的位置）。
+          # Intel runner 上 brew install libarchive 会源码编 cmake/zstd/openssl 30 分钟起步，
+          # 所以这里只取源码里的两个头文件丢到那个路径，链接仍走系统 libarchive.2。
+          DST=/usr/local/opt/libarchive/include
+          sudo mkdir -p "$DST"
+          curl -fsSL --retry 6 --retry-delay 3 --retry-all-errors -o /tmp/la.tar.gz \
+            https://codeload.github.com/libarchive/libarchive/tar.gz/refs/tags/v3.7.7
+          tar -xzf /tmp/la.tar.gz -C /tmp
+          SRC=$(ls -d /tmp/libarchive-* | sed -n '1p')
+          echo "源码: $SRC"
+          sudo cp "$SRC"/libarchive/archive.h "$SRC"/libarchive/archive_entry.h "$DST"/
+          ls -l "$DST"
+          printf '#include <archive.h>\n#include <archive_entry.h>\nint main(void){return 0;}\n' > /tmp/t.c
+          clang -fsyntax-only -I"$DST" /tmp/t.c && echo "archive.h 语法检查 OK"
+
       - name: 编译
         run: |
           export PATH="$THEOS/bin:$PATH"
