@@ -36,62 +36,68 @@ jobs:
           set -u
           export THEOS=$HOME/theos
           rm -rf "$THEOS"
-          # 关键：theos 的 vendor/* 全是 submodule（dm.pl / include / lib / logos ...），
-          #       git clone 不带 --recursive 就是空目录 → make package 直接喊 "requires dm.pl"
+
+          # theos 的 vendor/* 全是 submodule。git clone 只建空目录；
+          # submodule 不落盘时：bin/dm.pl 悬空 → make package 直接 "requires dm.pl"，
+          # 且 vendor/include、vendor/lib 为空 → 编译必缺头。所以 clone 之后还要逐项兜底。
           ok=0
           for i in 1 2 3 4; do
-            echo "== theos clone 第 $i 次（含 submodule）=="
+            echo "== theos clone 第 $i 次 =="
             rm -rf "$THEOS"
             if git clone --depth 1 --recursive https://github.com/theos/theos.git "$THEOS"; then
-              if git -C "$THEOS" submodule update --init --recursive --depth 1; then ok=1; break; fi
+              git -C "$THEOS" submodule update --init --recursive --depth 1 || true
+              ok=1
+              break
             fi
             echo "  失败，等待 $((i*10))s 重试"
             sleep $((i*10))
           done
           if [ "$ok" != "1" ]; then
-            echo "== git clone 全失败，走 codeload tarball 兜底（submodule 单独补）=="
+            echo "== clone 全失败，改 codeload tarball 兜底 =="
             rm -rf "$THEOS"; mkdir -p "$THEOS"
-            curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors \
+            curl -fsSL --retry 6 --retry-delay 5 --retry-all-errors \
               -o /tmp/theos.tar.gz https://codeload.github.com/theos/theos/tar.gz/refs/heads/master
             tar -xzf /tmp/theos.tar.gz -C "$THEOS" --strip-components=1
-            for p in dm.pl logos headers lib nic templates swift-support orion; do
-              case $p in
-                dm.pl) u=https://github.com/theos/dm.pl.git ;;
-                headers) u=https://github.com/theos/headers.git ;;
-                *) u="https://github.com/theos/$p.git" ;;
-              esac
-              d="$THEOS/vendor/$p"
-              if [ -d "$d" ] && [ -n "$(ls -A "$d" 2>/dev/null)" ]; then continue; fi
-              rm -rf "$d"
-              git clone --depth 1 "$u" "$d" || echo "  (submodule $p 未取到)"
-            done
           fi
-          echo "vendor 体检："
-          for p in dm.pl include lib logos; do printf '  %-10s %s\n' "$p" "$(ls -A "$THEOS/vendor/$p" 2>/dev/null | wc -l | tr -d ' ') 项"; done
-          ls -1 "$THEOS" | sed -n '1,12p'
 
-          # ldid：theos master 已不带 ldid_macosx_* 预编译；本流程后面要剥签，缺了不影响出包
+          # 逐项补 submodule：空目录就直接单独 clone 一份，不依赖 submodule 机制
+          for spec in headers:include lib:lib logos:logos nic:nic templates:templates swift-support:swift-support orion:orion; do
+            repo=${spec%%:*}; dest=${spec#*:}
+            d="$THEOS/vendor/$dest"
+            if [ -d "$d" ] && [ -n "$(ls -A "$d" 2>/dev/null)" ]; then continue; fi
+            echo "  补 vendor/$dest <- theos/$repo"
+            rm -rf "$d"
+            git clone --depth 1 "https://github.com/theos/$repo.git" "$d" || echo "  [warn] vendor/$dest 拉取失败"
+          done
+
+          echo "vendor 体检："
+          for d in include lib logos; do printf '  %-10s %s 项\n' "$d" "$(ls -A "$THEOS/vendor/$d" 2>/dev/null | wc -l | tr -d ' ')"; done
+
+          # ldid：master 已不再带 ldid_macosx_* 预编译；本流程后面统一剥签，缺了不影响出包
           if [ ! -x "$THEOS/bin/ldid" ]; then
             CAND=$(ls "$THEOS/bin"/ldid_macosx_* 2>/dev/null | sed -n '1p')
             if [ -n "$CAND" ]; then chmod +x "$CAND"; ln -sfn "$(basename "$CAND")" "$THEOS/bin/ldid"; fi
           fi
-          "$THEOS/bin/ldid" 2>&1 | sed -n '1,3p' || echo "  (无 ldid，跳过签名步；后面统一剥签)"
+          "$THEOS/bin/ldid" 2>&1 | sed -n '1,3p' || echo "  (无 ldid → 跳过签名步，后面统一剥签)"
 
-          # dm.pl：优先用 submodule 里的真实文件，缺了再从 theos/dm.pl 仓库补
-          if [ ! -s "$THEOS/vendor/dm.pl" ]; then
-            echo "  vendor/dm.pl 为空，从 theos/dm.pl 仓库补"
-            curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
-              -o "$THEOS/bin/dm.pl" https://raw.githubusercontent.com/theos/dm.pl/master/dm.pl || true
-          else
-            rm -f "$THEOS/bin/dm.pl"
-            cp -f "$THEOS/vendor/dm.pl" "$THEOS/bin/dm.pl"
-          fi
+          # dm.pl：vendor/dm.pl 是 gitlink（clone 后是空目录、raw URL 也 404），
+          #        所以直接取 theos/dm.pl 仓库根目录的单文件落到 bin/
+          rm -rf "$THEOS/bin/dm.pl"
+          for i in 1 2 3; do
+            if curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+                 -o "$THEOS/bin/dm.pl" https://raw.githubusercontent.com/theos/dm.pl/master/dm.pl; then
+              break
+            fi
+            echo "  dm.pl 第 $i 次拉取失败，重试"
+            sleep 5
+          done
           chmod +x "$THEOS/bin/dm.pl" "$THEOS"/bin/* 2>/dev/null || true
           if [ -x "$THEOS/bin/dm.pl" ]; then
             echo "  dm.pl OK: $(wc -c < "$THEOS/bin/dm.pl" | tr -d ' ') 字节"
           else
-            echo "  [warn] dm.pl 仍不可执行"
+            echo "  [warn] dm.pl 不可执行，make package(deb) 会失败"
           fi
+          ls -1 "$THEOS" | sed -n '1,12p'
 
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           VER=$(xcrun --sdk iphoneos --show-sdk-version)
@@ -115,6 +121,13 @@ jobs:
       - name: 编译
         run: |
           export PATH="$THEOS/bin:$PATH"
+          # 双保险：dm.pl 缺失就现场补（deb 格式的 internal-package-check 硬依赖）
+          if [ ! -x "$THEOS/bin/dm.pl" ]; then
+            rm -rf "$THEOS/bin/dm.pl"
+            curl -fsSL --retry 5 --retry-all-errors -o "$THEOS/bin/dm.pl" \
+              https://raw.githubusercontent.com/theos/dm.pl/master/dm.pl || true
+            chmod +x "$THEOS/bin/dm.pl" 2>/dev/null || true
+          fi
           command -v dm.pl >/dev/null && echo "dm.pl: $(command -v dm.pl)" || echo "warning: dm.pl 不在 PATH"
           make -C src clean || true
           make -C src -j"$(sysctl -n hw.ncpu)" package
