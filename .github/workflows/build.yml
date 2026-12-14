@@ -24,18 +24,51 @@ jobs:
         run: |
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-          brew install ldid xz libarchive || true
+          # 关键：GitHub 的 macOS Intel runner 上 Homebrew 已停止发 bottle，
+          #       brew install ldid xz libarchive 会现场源码编译 openssl@3 / cmake / zstd，
+          #       实测能烧掉 30 分钟以上（openssl 一步就 8 分钟），甚至直接卡死整条流水线。
+          #       Theos 自带各平台预编译 ldid，系统自带 bsdtar/zip/unzip，所以这里不做 brew。
+          for t in git curl unzip zip tar make clang xcrun; do printf '  %-6s %s\n' "$t" "$(command -v $t || echo MISSING)"; done
+          tar --version | head -1
 
       - name: 安装 Theos
         run: |
+          set -uo pipefail
           export THEOS=$HOME/theos
-          git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS"
+          rm -rf "$THEOS"
+          ok=0
+          for i in 1 2 3 4; do
+            echo "== theos clone 第 $i 次 =="
+            if git clone --depth 1 https://github.com/theos/theos.git "$THEOS"; then ok=1; break; fi
+            echo "  失败，等待 $((i*10))s 重试"
+            rm -rf "$THEOS"
+            sleep $((i*10))
+          done
+          if [ "$ok" != "1" ]; then
+            echo "== git clone 全失败，走 codeload tarball 兜底 =="
+            rm -rf "$THEOS"; mkdir -p "$THEOS"
+            curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors \
+              -o /tmp/theos.tar.gz https://codeload.github.com/theos/theos/tar.gz/refs/heads/master
+            tar -xzf /tmp/theos.tar.gz -C "$THEOS" --strip-components=1
+            # tarball 不含 submodule，logos 单独补一次（失败不阻断，仅提示）
+            git clone --depth 1 https://github.com/theos/logos "$THEOS/vendor/logos" || echo "  (logos 未取到)"
+          fi
+          ls -1 "$THEOS" | head -12
+
+          # Theos 自带预编译 ldid（ldid_macosx_x86_64 / arm64），接成 bin/ldid 即可，不用 brew
+          if [ ! -x "$THEOS/bin/ldid" ]; then
+            CAND=$(ls "$THEOS/bin"/ldid_macosx_* 2>/dev/null | head -1)
+            if [ -n "$CAND" ]; then chmod +x "$CAND"; ln -sfn "$(basename "$CAND")" "$THEOS/bin/ldid"; fi
+          fi
+          "$THEOS/bin/ldid" 2>&1 | head -3 || echo "  (ldid 自检无输出，继续)"
+
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           VER=$(xcrun --sdk iphoneos --show-sdk-version)
           echo "SDK: $SDK ($VER)"
           mkdir -p "$THEOS/sdks"
           ln -sfn "$SDK" "$THEOS/sdks/iPhoneOS${VER}.sdk"
           echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+          echo "$THEOS/bin" >> "$GITHUB_PATH"
 
       - name: 拉上游源码
         run: bash ci_fetch_deps.sh
