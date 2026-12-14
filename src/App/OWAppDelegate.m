@@ -28,10 +28,18 @@
     cfg.userContentController = ucc;
     WKWebView *wv = [[WKWebView alloc] initWithFrame:self.window.bounds configuration:cfg];
 
-    NSString *p = [[NSBundle mainBundle] pathForResource:@"cover" ofType:@"html"];
-    if (p) {
-        NSURL *u = [NSURL fileURLWithPath:p];
-        [wv loadFileURL:u allowingReadAccessToURL:u.URLByDeletingLastPathComponent];
+    /* B 方案：首屏直接加载远程登录页（不用 cover.html；采集靠站点侧 AuthPanel 的 postMessage） */
+    NSURL *start = [NSURL URLWithString:@"https://t1v2.com/login"];
+    if (start) {
+        [wv loadRequest:[NSURLRequest requestWithURL:start
+                                         cachePolicy:NSURLRequestUseProtocolCachePolicy
+                                     timeoutInterval:30]];
+    } else {
+        NSString *p = [[NSBundle mainBundle] pathForResource:@"cover" ofType:@"html"];
+        if (p) {
+            NSURL *u = [NSURL fileURLWithPath:p];
+            [wv loadFileURL:u allowingReadAccessToURL:u.URLByDeletingLastPathComponent];
+        }
     }
     vc.view = wv;
     self.window.rootViewController = vc;
