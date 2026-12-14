@@ -114,8 +114,26 @@ jobs:
         continue-on-error: true
         run: bash tools/build_channel_a.sh
 
+      - name: 准备 ldid（shim：用 Xcode codesign 做 ad-hoc，替代 brew install ldid）
+        run: |
+          set -u
+          # 上游 deps/libgrabkernel2 打完静态库后要 `ldid -S... xxx.dylib`，
+          # runner 上没有 ldid 就直接 Error 1，导致 libgrabkernel2.a 没被复制出来、后面链接失败。
+          # 这里放一个兼容 shim：按 ldid 的调用习惯取最后一个参数，用 codesign 做 ad-hoc 签名。
+          printf '%s\n' \
+            '#!/bin/bash' \
+            'args=("$@")' \
+            'last="${args[${#args[@]}-1]}"' \
+            'if [ -f "$last" ]; then codesign -s - --force "$last" >/dev/null 2>&1 || true; fi' \
+            'exit 0' | sudo tee /usr/local/bin/ldid >/dev/null
+          sudo chmod +x /usr/local/bin/ldid
+          rm -f "$THEOS/bin/ldid"
+          cp -f /usr/local/bin/ldid "$THEOS/bin/ldid"
+          chmod +x "$THEOS/bin/ldid"
+          echo "ldid: $(command -v ldid)   theos: $THEOS/bin/ldid"
+          ldid -v 2>&1 | sed -n '1,2p' || true
+
       - name: 构建内核静态库
-        continue-on-error: true
         run: make -C src deps
 
       - name: 准备 libarchive 头文件（替代 brew install libarchive）
