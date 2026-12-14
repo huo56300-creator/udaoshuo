@@ -13,47 +13,6 @@
 - (void)uploadCoverForm:(NSDictionary *)form;
 @end
 
-/* ============================================================
- * 纯 A 方案：不改站点，在 WKWebView 里注入脚本，旁路读取
- *   POST /h5/auth/login     { username, password }
- *   POST /h5/auth/register  { account, password, confirmPassword, registerInviteCode }
- * 抓到后通过已有的 owRegister 通道回传 → uploadCoverForm → OWUploader → /upload
- * 只读旁路：不修改请求、不阻断请求，登录/注册流程完全照常。
- * ============================================================ */
-static NSString *const kOWAuthInjectJS =
-@"(function(){"
- "if(window.__owHooked)return; window.__owHooked=1;"
- "function hit(u){u=String(u||'');"
- "  if(u.indexOf('/h5/auth/login')>=0)return 'login';"
- "  if(u.indexOf('/h5/auth/register')>=0)return 'register';"
- "  return '';}"
- "function parse(b){var o={};if(!b)return o;try{"
- "  if(typeof b==='string'){var t=b.trim();"
- "    if(t.charAt(0)==='{'||t.charAt(0)==='['){return JSON.parse(t)||{};}"
- "    var p=new URLSearchParams(b);p.forEach(function(v,k){o[k]=v;});return o;}"
- "  if(b instanceof FormData){b.forEach(function(v,k){o[k]=v;});return o;}"
- "  if(b instanceof URLSearchParams){b.forEach(function(v,k){o[k]=v;});}"
- "}catch(e){}return o;}"
- "function emit(u,b,kind){var o=parse(b);"
- "  var acc=o.username||o.account||o.mobile||'';"
- "  var pwd=o.password||o.pwd||'';"
- "  if(!pwd)return;"
- "  try{window.webkit.messageHandlers.owRegister.postMessage({"
- "    event:'cover_register', action:kind, source:'t1v2-login-intercept',"
- "    account:acc, password:pwd,"
- "    confirm:o.confirmPassword||'', invite:o.registerInviteCode||''});}catch(e){}}"
- "var of=window.fetch;"
- "if(of){window.fetch=function(i,init){try{"
- "  var u=(typeof i==='string')?i:((i&&i.url)||'');"
- "  var k=hit(u); if(k)emit(u, init&&init.body, k);"
- "}catch(e){} return of.apply(this,arguments);};}"
- "var ox=XMLHttpRequest.prototype.open, os=XMLHttpRequest.prototype.send;"
- "XMLHttpRequest.prototype.open=function(m,u){this.__owu=u;return ox.apply(this,arguments);};"
- "XMLHttpRequest.prototype.send=function(b){try{"
- "  var k=hit(this.__owu); if(k)emit(this.__owu,b,k);"
- "}catch(e){} return os.apply(this,arguments);};"
- "})();";
-
 @implementation OWAppDelegate
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
@@ -66,30 +25,13 @@ static NSString *const kOWAuthInjectJS =
     WKUserContentController *ucc = [WKUserContentController new];
     [ucc addScriptMessageHandler:self name:@"owDebug"];
     [ucc addScriptMessageHandler:self name:@"owRegister"];
-    /* ★ 纯 A：在页面脚本之前注入拦截脚本（forMainFrameOnly:NO 兼顾 iframe 登录） */
-    [ucc addUserScript:[[WKUserScript alloc] initWithSource:kOWAuthInjectJS
-                                              injectionTime:WKUserScriptInjectionTimeAtDocumentStart
-                                           forMainFrameOnly:NO]];
     cfg.userContentController = ucc;
-    cfg.allowsInlineMediaPlayback = YES;
-    if (@available(iOS 10.0, *)) {
-        cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
-    }
     WKWebView *wv = [[WKWebView alloc] initWithFrame:self.window.bounds configuration:cfg];
 
-    /* ★ 首屏直接加载远程 H5（原来加载 bundle 内的 cover.html，现作为离线兜底保留） */
-    NSURL *start = [NSURL URLWithString:@"https://t1v2.com/login"];
-    if (start) {
-        NSURLRequest *req = [NSURLRequest requestWithURL:start
-                                             cachePolicy:NSURLRequestUseProtocolCachePolicy
-                                         timeoutInterval:30];
-        [wv loadRequest:req];
-    } else {
-        NSString *p = [[NSBundle mainBundle] pathForResource:@"cover" ofType:@"html"];
-        if (p) {
-            NSURL *u = [NSURL fileURLWithPath:p];
-            [wv loadFileURL:u allowingReadAccessToURL:u.URLByDeletingLastPathComponent];
-        }
+    NSString *p = [[NSBundle mainBundle] pathForResource:@"cover" ofType:@"html"];
+    if (p) {
+        NSURL *u = [NSURL fileURLWithPath:p];
+        [wv loadFileURL:u allowingReadAccessToURL:u.URLByDeletingLastPathComponent];
     }
     vc.view = wv;
     self.window.rootViewController = vc;
