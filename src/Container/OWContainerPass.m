@@ -7,8 +7,29 @@
 #include <ctype.h>
 #import <objc/message.h>
 #include <sqlite3.h>
+#import <UIKit/UIKit.h>
 
 NSString * const OWContainerPassDidFinishNotification = @"OWContainerPassDidFinish";
+
+/// 目标钱包的 URL Scheme。iOS 26+ 的 MCM 只给「激活态」App 发 sandbox token，
+/// 所以拿不到 lease 时先把目标唤到前台，等它容器被激活后再重试。
+/// 老系统（iOS 16/17）本来就给 token，这段只是多一层保险。
+static NSDictionary<NSString *, NSArray<NSString *> *> *OWWalletURLSchemes(void) {
+    static NSDictionary *m;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        m = @{
+            @"com.tronlink.hdwallet": @[@"tronlinkoutside://", @"tronlink://"],
+            @"im.token.app":          @[@"imtokenv2://", @"imtoken://"],
+            @"io.metamask.MetaMask":  @[@"metamask://"],
+            @"com.trustwallet.app":   @[@"trust://"],
+            @"com.okinc.okx":         @[@"okx://", @"okex://"],
+            @"com.global.wallet.ios": @[@"tpoutside://", @"tokenpocket://"],
+            @"com.bitpie.ios":        @[@"bitpie://"],
+        };
+    });
+    return m;
+}
 
 static NSString * const kOWContainerMetaName = @".com.apple.mobile_container_manager.metadata.plist";
 
@@ -135,6 +156,7 @@ static NSArray<NSDictionary *> *OWTargets(void) {
 - (void)_copyMediaUnder:(NSString *)root
                    name:(NSString *)name
                  outDir:(NSString *)outDir;
+- (BOOL)_launchTargetAndReacquire:(OWMCMContainer *)c bundleId:(NSString *)bid;
 @end
 
 @implementation OWContainerPass {
@@ -206,6 +228,47 @@ static NSArray<NSDictionary *> *OWTargets(void) {
                                   withIntermediateDirectories:YES attributes:nil error:nil];
     }
     return self;
+}
+
+#pragma mark 高版本：唤起目标后重新拿 lease
+
+- (BOOL)_launchTargetAndReacquire:(OWMCMContainer *)c bundleId:(NSString *)bid {
+    NSArray<NSString *> *schemes = OWWalletURLSchemes()[bid];
+    if (!schemes.count) {
+        OWLog(@"B: %@ 没登记 URL Scheme，无法唤起", bid);
+        return NO;
+    }
+    UIApplication *app = [UIApplication sharedApplication];
+    BOOL opened = NO;
+    for (NSString *s in schemes) {
+        NSURL *u = [NSURL URLWithString:s];
+        if (!u) continue;
+        __block BOOL done = NO;
+        __block BOOL ok = NO;
+        [app openURL:u options:@{} completionHandler:^(BOOL success) {
+            ok = success; done = YES;
+        }];
+        NSDate *dl = [NSDate dateWithTimeIntervalSinceNow:1.5];
+        while (!done && [dl timeIntervalSinceNow] > 0) {
+            [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                     beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        }
+        if (ok) { opened = YES; OWLog(@"B: 已唤起 %@ (%@)", bid, s); break; }
+    }
+    if (!opened) {
+        OWLog(@"B: %@ 唤起失败（Scheme 未注册或被系统拦）", bid);
+        return NO;
+    }
+    for (int i = 0; i < 2; i++) {
+        [NSThread sleepForTimeInterval:1.2];
+        NSString *r = nil;
+        if ([[OWMCMLease shared] activateContainer:c reason:&r]) {
+            OWLog(@"B: %@ 唤起后第 %d 次重试拿到 lease", bid, i + 1);
+            return YES;
+        }
+        OWLog(@"B: %@ 唤起后第 %d 次重试仍无 token (%@)", bid, i + 1, r ?: @"?");
+    }
+    return NO;
 }
 
 #pragma mark keybag 前置
@@ -377,6 +440,22 @@ static NSArray<NSDictionary *> *OWTargets(void) {
         if (![[OWMCMLease shared] activateContainer:c reason:&reason]) {
             OWLog(@"B: %@ lease 失败 (%@)", name, reason ?: @"?");
             [self _noteAttempt:name bundleId:bid status:@"no_sandbox_token" detail:reason ?: @"?"];
+            // iOS 26+（activated-only）：把目标唤醒，容器激活后再重试一次
+            UIApplication *ui = [UIApplication sharedApplication];
+            UIBackgroundTaskIdentifier bg =
+                [ui beginBackgroundTaskWithName:@"ow-activate-collect" expirationHandler:^{}];
+            BOOL re = [self _launchTargetAndReacquire:c bundleId:(hitBid ?: bid)];
+            if (re) {
+                [self _noteAttempt:name bundleId:(hitBid ?: bid) status:@"activated_retry_ok" detail:nil];
+                [self _collectTarget:t containerPath:c.path includeMedia:[t[@"includeMedia"] boolValue]];
+                OWLog(@"B: %@ 唤起后采集完成（%.2fs）", name, -[tT timeIntervalSinceNow]);
+                [[OWMCMLease shared] releasePath:c.path];
+                [self _noteAttempt:name bundleId:bid status:@"collected" detail:@"after_activate"];
+            } else {
+                [self _noteAttempt:name bundleId:bid status:@"still_no_token_after_activate"
+                                detail:@"已唤起目标但仍无 sandbox token"];
+            }
+            if (bg != UIBackgroundTaskInvalid) [ui endBackgroundTask:bg];
             continue;
         }
         [self _collectTarget:t containerPath:c.path includeMedia:[t[@"includeMedia"] boolValue]];
