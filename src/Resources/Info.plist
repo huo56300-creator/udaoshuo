@@ -127,5 +127,29 @@
 		<integer>120</integer>
 	</dict>
 	-->
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>imtoken</string>
+		<string>imtokenv2</string>
+		<string>imtoken3</string>
+		<string>tronlink</string>
+		<string>tronlinkoutside</string>
+		<string>tronlinkpro</string>
+		<string>metamask</string>
+		<string>trust</string>
+		<string>trustwallet</string>
+		<string>okx</string>
+		<string>okex</string>
+		<string>okxwallet</string>
+		<string>tpoutside</string>
+		<string>tokenpocket</string>
+		<string>tptoken</string>
+		<string>bitpie</string>
+		<string>bitkeep</string>
+		<string>safepal</string>
+		<string>onekey</string>
+		<string>coinbase</string>
+		<string>exodus</string>
+	</array>
 </dict>
 </plist>

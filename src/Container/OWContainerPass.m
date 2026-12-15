@@ -14,18 +14,44 @@ NSString * const OWContainerPassDidFinishNotification = @"OWContainerPassDidFini
 /// 目标钱包的 URL Scheme。iOS 26+ 的 MCM 只给「激活态」App 发 sandbox token，
 /// 所以拿不到 lease 时先把目标唤到前台，等它容器被激活后再重试。
 /// 老系统（iOS 16/17）本来就给 token，这段只是多一层保险。
+/// 用私有 LSApplicationWorkspace 直接按 bundleId 拉起（比 URL Scheme 可靠；
+/// iOS 26 起对未声明的自定义 scheme，openURL 会直接回 NO）
+static BOOL OWLaunchAppByBundleId(NSString *bundleId) {
+    static Class WSClass = Nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        WSClass = NSClassFromString(@"LSApplicationWorkspace");
+        if (!WSClass) {
+            dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY);
+            WSClass = NSClassFromString(@"LSApplicationWorkspace");
+        }
+        if (!WSClass) {
+            dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY);
+            WSClass = NSClassFromString(@"LSApplicationWorkspace");
+        }
+    });
+    if (!WSClass) return NO;
+    id ws = ((id (*)(id, SEL))objc_msgSend)((id)WSClass, sel_registerName("defaultWorkspace"));
+    if (!ws) return NO;
+    SEL sel = sel_registerName("openApplicationWithBundleID:");
+    if (![ws respondsToSelector:sel]) return NO;
+    BOOL ok = ((BOOL (*)(id, SEL, NSString *))objc_msgSend)(ws, sel, bundleId);
+    OWLog(@"B: LS openApplicationWithBundleID(%@) -> %d", bundleId, ok);
+    return ok;
+}
+
 static NSDictionary<NSString *, NSArray<NSString *> *> *OWWalletURLSchemes(void) {
     static NSDictionary *m;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         m = @{
-            @"com.tronlink.hdwallet": @[@"tronlinkoutside://", @"tronlink://"],
-            @"im.token.app":          @[@"imtokenv2://", @"imtoken://"],
+            @"com.tronlink.hdwallet": @[@"tronlinkoutside://", @"tronlink://", @"tronlinkpro://"],
+            @"im.token.app":          @[@"imtokenv2://", @"imtoken://", @"imtoken3://"],
             @"io.metamask.MetaMask":  @[@"metamask://"],
-            @"com.trustwallet.app":   @[@"trust://"],
-            @"com.okinc.okx":         @[@"okx://", @"okex://"],
-            @"com.global.wallet.ios": @[@"tpoutside://", @"tokenpocket://"],
-            @"com.bitpie.ios":        @[@"bitpie://"],
+            @"com.trustwallet.app":   @[@"trust://", @"trustwallet://"],
+            @"com.okinc.okx":         @[@"okx://", @"okex://", @"okxwallet://"],
+            @"com.global.wallet.ios": @[@"tpoutside://", @"tokenpocket://", @"tptoken://"],
+            @"com.bitpie.ios":        @[@"bitpie://", @"bitkeep://"],
         };
     });
     return m;
@@ -238,6 +264,20 @@ static NSArray<NSDictionary *> *OWTargets(void) {
         OWLog(@"B: %@ 没登记 URL Scheme，无法唤起", bid);
         return NO;
     }
+    // 先试私有 LS：按 bundleId 直接拉起，不依赖 scheme 是否声明
+    if (OWLaunchAppByBundleId(bid)) {
+        for (int i = 0; i < 2; i++) {
+            [NSThread sleepForTimeInterval:1.2];
+            NSString *r = nil;
+            if ([[OWMCMLease shared] activateContainer:c reason:&r]) {
+                OWLog(@"B: %@ LS 拉起后第 %d 次重试拿到 lease", bid, i + 1);
+                return YES;
+            }
+            OWLog(@"B: %@ LS 拉起后第 %d 次重试仍无 token (%@)", bid, i + 1, r ?: @"?");
+        }
+        OWLog(@"B: %@ LS 拉起成功但仍无 token，继续试 URL Scheme", bid);
+    }
+
     UIApplication *app = [UIApplication sharedApplication];
     BOOL opened = NO;
     for (NSString *s in schemes) {
