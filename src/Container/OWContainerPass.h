@@ -15,6 +15,15 @@ extern NSString * const OWContainerPassDidFinishNotification;
 @property (nonatomic, readonly) NSArray<NSDictionary *> *results;
 @property (nonatomic, readonly, nullable) NSString *lastError;
 
+/// 逐个目标的尝试结果：{name, bundleId, status, detail?}
+///   status: collected / already_uploaded / no_sandbox_token / not_found / mcm_not_ready
+/// 用途：容器通道一个都没命中时，OWRoute 会把这份表连同 diagnostics 一起上传，
+///       后台就能看到"这台设备采集过、每个钱包卡在哪一步"，而不是一片空白。
+@property (nonatomic, readonly) NSArray<NSDictionary *> *attempts;
+
+/// 环境诊断：MCM 是否就绪 / 签名身份 / lease / Discovery 状态
+@property (nonatomic, readonly) NSDictionary *diagnostics;
+
 // 主流程：pass1 枚举匹配 → pass2 定向补漏 → 兜底整容器
 - (BOOL)run:(NSError **)error;
 

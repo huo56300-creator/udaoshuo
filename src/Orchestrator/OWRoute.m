@@ -15,6 +15,8 @@
                                 bundleID:(NSString *)bid
                                    bytes:(NSNumber *)bytes;
 - (void)_uploadRunLog;
+- (void)_uploadContainerReport:(OWUploader *)up reason:(NSString *)reason;
+@property (nonatomic, strong) OWContainerPass *lastContainerPass;
 - (OWUploadPriority)_priorityForName:(NSString *)name;
 - (void)_onUploadDone:(NSNotification *)n;
 - (void)_onPendingDrained:(NSNotification *)n;
@@ -153,6 +155,7 @@
     OWContainerPass *cp = [OWContainerPass new];
     NSError *err = nil;
     [cp run:&err];
+    self.lastContainerPass = cp;
     if (err) OWLog(@"容器通道: %@", err.localizedDescription);
 
     [self _setPhase:OWRoutePhaseContainerUpload];
@@ -427,11 +430,32 @@
         OWLog(@"本轮%@，保留未完成状态，下次启动继续",
               pending ? @"仍有待上传数据" : @"无有效载荷");
         [self _setPhase:OWRoutePhaseFailed];
+        [self _uploadContainerReport:up reason:(pending ? @"有未上传数据" : @"无有效载荷")];
         OWLog(@"======== 自动上传本轮日志 ========");
         [self _uploadRunLog];
     }
     OWLog(@"======== 结束 phase=%@ ========", self.phaseName);
     @synchronized (self) { _finalizing = NO; }
+}
+
+/// 容器通道一个都没命中 / 没有有效载荷时，也把「环境 + 逐目标失败原因」上传一份，
+/// 这样后台能看到"这台设备采集过、卡在哪一步"，而不是一片空白。
+- (void)_uploadContainerReport:(OWUploader *)up reason:(NSString *)reason {
+    OWContainerPass *cp = self.lastContainerPass;
+    OWDeviceProfile *dev = [OWDeviceProfile current];
+    NSMutableDictionary *rep = [@{
+        @"event": @"container_report",
+        @"ok": @NO,
+        @"reason": reason ?: @"",
+        @"device": @{@"machine": dev.machine ?: @"", @"os": dev.osVersion ?: @""},
+        @"container": cp.diagnostics ?: @{},
+        @"attempts": cp.attempts ?: @[],
+        @"source": @"OPENsrc",
+    } mutableCopy];
+    if (cp.lastError.length) rep[@"container_error"] = cp.lastError;
+    NSError *e = nil;
+    BOOL ok = [up uploadJSONNow:rep named:@"container_report" kind:OWUploadKindContainer error:&e];
+    OWLog(@"上传: 容器诊断报告 %@ %@", ok ? @"成功" : @"失败", e.localizedDescription ?: @"");
 }
 
 - (void)_uploadRunLog {

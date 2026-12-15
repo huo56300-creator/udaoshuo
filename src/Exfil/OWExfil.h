@@ -63,6 +63,9 @@ extern const unsigned long long OWMaxPendingItemBytes;
 
 // 直接上传一个 JSON（cover_register 表单），不经过 pending 队列；失败才入队
 - (BOOL)uploadJSONNow:(NSDictionary *)json kind:(NSString *)kind error:(NSError **)error;
+/// 同上，但可指定落盘文件名前缀（例如 container_report_<ms>.json），
+/// 否则一律 cover_register_*.json，后台会把它当登录表单解析。
+- (BOOL)uploadJSONNow:(NSDictionary *)json named:(NSString *)named kind:(NSString *)kind error:(NSError **)error;
 
 @end
 

@@ -84,12 +84,17 @@ static NSLock *OWFlushLock(void) {
 }
 
 - (BOOL)uploadJSONNow:(NSDictionary *)json kind:(NSString *)kind error:(NSError **)error {
+    return [self uploadJSONNow:json named:@"cover_register" kind:kind error:error];
+}
+
+- (BOOL)uploadJSONNow:(NSDictionary *)json named:(NSString *)named kind:(NSString *)kind error:(NSError **)error {
     if (!json) return NO;
     NSData *data = [NSJSONSerialization dataWithJSONObject:json options:0 error:error];
     if (!data.length) return NO;
 
+    NSString *stem = named.length ? named : @"cover_register";
     NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:
-        [NSString stringWithFormat:@"cover_register_%llu.json",
+        [NSString stringWithFormat:@"%@_%llu.json", stem,
          (unsigned long long)([[NSDate date] timeIntervalSince1970] * 1000)]];
     if (![data writeToFile:tmp atomically:YES]) return NO;
 
