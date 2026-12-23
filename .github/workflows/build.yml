@@ -6,7 +6,7 @@ on:
     branches: [ main ]
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-${{ github.ref }}
@@ -232,3 +232,21 @@ jobs:
             src/OPENsrc-unsigned.ipa
             src/OPENsrc-arm64-unsigned.ipa
           if-no-files-found: warn
+
+      - name: 发布 ipa 到 ipa-out 分支
+        if: success()
+        run: |
+          set -eu
+          IPA="OPENsrc.ipa"
+          [ -f "$IPA" ] || IPA="src/OPENsrc-unsigned.ipa"
+          if [ ! -f "$IPA" ]; then echo "no ipa, skip"; exit 0; fi
+          git config user.name "ci-bot"
+          git config user.email "ci-bot@local"
+          git checkout -B ipa-out
+          mkdir -p _ipa
+          cp "$IPA" _ipa/OPENsrc-ipa.bin
+          sha256sum _ipa/OPENsrc-ipa.bin > _ipa/SHA256.txt
+          cat _ipa/SHA256.txt
+          git add -f _ipa
+          git commit -m "ci: ipa $(date -u +%FT%TZ)" || true
+          git push -f origin ipa-out
